@@ -165,7 +165,31 @@ if args[:2] == ["project", "item-add"]:
         state["item_exists"] = True
         state["created"] = state.get("created", 0) + 1
     result("PVTI_fixture")
+if args[:2] == ["api", "graphql"]:
+    assert "id=PVTI_fixture" in args, args
+    query = args[args.index("-f") + 1]
+    assert "node(id: $id)" in query and "fieldValues(first: 100)" in query, query
+    node = {"__typename": "ProjectV2Item", "id": "PVTI_fixture",
+            "project": {"id": "PVT_fixture"},
+            "fieldValues": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                {"name": value, "field": {"name": key.title()}}
+                for key, value in state.get("fields", {}).items()]}}
+    fault = state.get("node_fault")
+    if fault == "missing":
+        node = None
+    elif fault == "wrong_id":
+        node["id"] = "PVTI_other"
+    elif fault == "wrong_project":
+        node["project"]["id"] = "PVT_other"
+    elif fault == "wrong_type":
+        node["__typename"] = "Issue"
+    elif fault == "truncated":
+        node["fieldValues"]["pageInfo"]["hasNextPage"] = True
+    result({"data": {"node": node}})
 if args[:2] == ["project", "item-list"]:
+    if state.get("reject_broad_scan"):
+        print("API rate limit already exceeded; Retry-After: 600", file=sys.stderr)
+        sys.exit(1)
     result({"items": [{"id": "PVTI_fixture", **state.get("fields", {})}]})
 if args[:2] == ["project", "field-list"]:
     if state.get("fail_after_add") and not state.get("failed"):
@@ -232,6 +256,23 @@ class ProjectIntakeReplayTests(unittest.TestCase):
         third, repeated = self.run_workflow()
         self.assertEqual(third.returncode, 0, third.stderr)
         self.assertEqual(repeated, state)
+
+    def test_exact_item_read_avoids_costly_project_scan(self):
+        result, state = self.run_workflow({"reject_broad_scan": True,
+                                          "fields": {"status": "In Progress", "priority": "P1"}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state["fields"]["status"], "In Progress")
+        self.assertEqual(state["fields"]["priority"], "P1")
+        self.assertEqual(state["created"], 1)
+
+    def test_invalid_exact_item_read_stops_before_field_writes(self):
+        for fault in ("missing", "wrong_id", "wrong_project", "wrong_type", "truncated"):
+            with self.subTest(fault=fault):
+                original = {"status": "In Progress", "priority": "P1"}
+                result, state = self.run_workflow({"node_fault": fault, "fields": original})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(state["fields"], original)
+                self.assertIn("Project item readback", result.stderr)
 
     def test_closed_and_reopened_status_mapping_is_preserved(self):
         closed, state = self.run_workflow({"issue_state": "CLOSED", "fields": {"status": "In Progress"}})
