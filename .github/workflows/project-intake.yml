@@ -193,8 +193,36 @@ jobs:
           project_id="$(project_intake_gh "view Project" gh project view "$project_number" --owner "$BASE_PROJECT_OWNER" --format json --jq '.id')"
           item_id="$(project_intake_gh "add Project item" gh project item-add "$project_number" --owner "$BASE_PROJECT_OWNER" --url "$issue_url" --format json --jq '.id')"
           item_json="$(
-            project_intake_gh "list Project items" gh project item-list "$project_number" --owner "$BASE_PROJECT_OWNER" --format json --limit 1000 |
-              jq --arg id "$item_id" '.items[] | select(.id == $id)'
+            project_intake_gh "read Project item" gh api graphql \
+              -f query='query($id: ID!) {
+                node(id: $id) {
+                  __typename
+                  ... on ProjectV2Item {
+                    id
+                    project { id }
+                    fieldValues(first: 100) {
+                      pageInfo { hasNextPage }
+                      nodes {
+                        ... on ProjectV2ItemFieldSingleSelectValue {
+                          name
+                          field { ... on ProjectV2SingleSelectField { name } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' -f id="$item_id" |
+              jq -e --arg id "$item_id" --arg project "$project_id" '
+                .data.node |
+                if .__typename != "ProjectV2Item" or .id != $id or
+                   .project.id != $project or .fieldValues.pageInfo.hasNextPage != false then
+                  error("Project item readback is missing, mismatched or incomplete")
+                else
+                  reduce .fieldValues.nodes[] as $value ({id: .id};
+                    if ($value.field.name | type) == "string" and ($value.name | type) == "string" then
+                      .[($value.field.name | ascii_downcase)] = $value.name
+                    else . end)
+                end'
           )"
           fields_json="$(project_intake_gh "list Project fields" gh project field-list "$project_number" --owner "$BASE_PROJECT_OWNER" --format json)"
 

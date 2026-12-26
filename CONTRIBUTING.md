@@ -70,3 +70,8 @@ Read back the issue's Project membership and fields after the run succeeds.
 Offline regression coverage is in `tests/test_project_intake.py` and runs in
 the normal consumer validation suite. No governance profile or Project schema
 migration is involved.
+
+Intake reads the exact Project item returned by `item-add`, rather than scanning
+all Project items. It checks the item and Project identities and refuses an
+incomplete field readback before changing any fields. A rate-limited attempt
+still follows the bounded retry and manual replay procedure above.
