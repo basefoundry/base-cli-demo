@@ -123,6 +123,6 @@ jobs:
             printf 'Declared Base-CLI range: base-cli>=0.5.0,<0.6\n\n'
             find release-dist/compatibility-evidence -name compatibility.txt -print -exec cat {} \;
           } > release-dist/COMPATIBILITY.txt
-          sha256sum release-dist/*.whl release-dist/*.tar.gz release-dist/COMPATIBILITY.txt > release-dist/SHA256SUMS.txt
+          (cd release-dist && sha256sum -- *.whl *.tar.gz COMPATIBILITY.txt > SHA256SUMS.txt)
       - name: Attach verified assets to the unpublished draft
         run: gh release upload "$RELEASE_TAG" release-dist/*.whl release-dist/*.tar.gz release-dist/COMPATIBILITY.txt release-dist/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
