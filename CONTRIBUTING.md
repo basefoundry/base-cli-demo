@@ -47,3 +47,26 @@ basectl check base-cli-demo
 basectl doctor base-cli-demo
 basectl test base-cli-demo
 ```
+
+## Project Intake recovery
+
+Project Intake retries transient GitHub API pressure at most three times per
+operation within one shared 180-second retry window. It respects `Retry-After`
+and rate-reset timing, using the REST rate-limit read when GraphQL reports an
+exhausted quota without headers. A reset beyond the remaining window stops the
+run and prints a replay command instead of retrying early. Authentication and
+nontransient permission errors fail without retrying.
+
+After the reported reset, rerun synchronization for the affected issue:
+
+```bash
+gh workflow run project-intake.yml --repo basefoundry/base-cli-demo -f issue_number=<number>
+```
+
+Replaying a partial run reuses the existing Project item, fills only missing
+planning fields and preserves an active open issue's Status. Closed issues map
+to Done; reopened issues with Done return to the existing Backlog default.
+Read back the issue's Project membership and fields after the run succeeds.
+Offline regression coverage is in `tests/test_project_intake.py` and runs in
+the normal consumer validation suite. No governance profile or Project schema
+migration is involved.

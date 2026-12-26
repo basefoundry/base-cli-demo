@@ -64,32 +64,46 @@ jobs:
             printf '%s\n' "$output" | grep -Eiq 'rate limit|secondary rate limit|abuse detection|Retry-After|x-ratelimit-reset'
           }
 
+          project_intake_retry_deadline=$(( SECONDS + 180 ))
+
           project_intake_retry_delay_seconds() {
-            local output="$1"
-            local reset_epoch
+            local output="${1,,}"
+            local reset_epoch=''
             local now
             local delay
+            local quota
+            local remaining
 
-            if [[ "$output" =~ Retry-After:?[[:space:]]*([0-9]+) ]]; then
-              printf '%s\n' "${BASH_REMATCH[1]}"
+            if [[ "$output" =~ retry-after:?[[:space:]]*([0-9]+) ]]; then
+              delay=$(( 10#${BASH_REMATCH[1]} ))
+              (( delay > 0 )) || delay=1
+              printf '%s\n' "$delay"
               return 0
             fi
 
-            if [[ "$output" =~ (x-ratelimit-reset|X-RateLimit-Reset):?[[:space:]]*([0-9]+) ]]; then
-              reset_epoch="${BASH_REMATCH[2]}"
+            if [[ "$output" =~ x-ratelimit-reset:?[[:space:]]*([0-9]+) ]]; then
+              reset_epoch=$(( 10#${BASH_REMATCH[1]} ))
+            elif quota="$(gh api rate_limit --jq '.resources.graphql | [.remaining, .reset] | @tsv' 2>/dev/null)"; then
+              IFS=$'\t' read -r remaining reset_epoch <<<"$quota"
+              if [[ ! "$remaining" =~ ^[0-9]+$ || ! "$reset_epoch" =~ ^[0-9]+$ ]] || (( remaining != 0 )); then
+                reset_epoch=''
+              fi
+            fi
+
+            if [[ -n "$reset_epoch" ]]; then
               now="$(date +%s)"
               delay=$(( reset_epoch - now + 5 ))
-              if (( delay < 5 )); then
-                delay=5
-              fi
-              if (( delay > 300 )); then
-                delay=300
-              fi
+              (( delay >= 5 )) || delay=5
               printf '%s\n' "$delay"
               return 0
             fi
 
             printf '60\n'
+          }
+
+          project_intake_replay_hint() {
+            printf '::error::Rerun after the rate limit resets: gh workflow run project-intake.yml --repo %s -f issue_number=%s\n' \
+              "$GITHUB_REPOSITORY" "$issue_number" >&2
           }
 
           project_intake_gh() {
@@ -101,39 +115,9 @@ jobs:
             local stderr_file
             local status
             local retry_delay
+            local attempt=1
 
-            stderr_file="$(mktemp)"
-            if output="$("$@" 2>"$stderr_file")"; then
-              error_output="$(cat "$stderr_file")"
-              rm -f "$stderr_file"
-              [[ -z "$error_output" ]] || printf '%s\n' "$error_output" >&2
-              [[ -z "$output" ]] || printf '%s\n' "$output"
-              return 0
-            else
-              status=$?
-              error_output="$(cat "$stderr_file")"
-              rm -f "$stderr_file"
-            fi
-
-            diagnostic_output="$output"
-            if [[ -n "$error_output" ]]; then
-              [[ -z "$diagnostic_output" ]] || diagnostic_output+=$'\n'
-              diagnostic_output+="$error_output"
-            fi
-
-            if project_intake_is_auth_failure "$diagnostic_output"; then
-              echo "::error::GitHub authentication failed during Project Intake: $operation" >&2
-              echo "::error::Rotate BASE_PROJECT_TOKEN and rerun this workflow_dispatch for issue #${issue_number:-unknown}." >&2
-              echo "::error::Fix: gh auth token | gh secret set BASE_PROJECT_TOKEN --repo $GITHUB_REPOSITORY" >&2
-              printf '%s\n' "$diagnostic_output" >&2
-              return "$status"
-            fi
-
-            if project_intake_is_retryable_api_failure "$diagnostic_output"; then
-              retry_delay="$(project_intake_retry_delay_seconds "$diagnostic_output")"
-              echo "::warning::GitHub API pressure during Project Intake: $operation" >&2
-              echo "::warning::Waiting ${retry_delay}s and retrying once." >&2
-              sleep "$retry_delay"
+            while (( attempt <= 3 )); do
               stderr_file="$(mktemp)"
               if output="$("$@" 2>"$stderr_file")"; then
                 error_output="$(cat "$stderr_file")"
@@ -146,19 +130,46 @@ jobs:
                 error_output="$(cat "$stderr_file")"
                 rm -f "$stderr_file"
               fi
+
               diagnostic_output="$output"
               if [[ -n "$error_output" ]]; then
                 [[ -z "$diagnostic_output" ]] || diagnostic_output+=$'\n'
                 diagnostic_output+="$error_output"
               fi
-              echo "::error::GitHub API retry failed during Project Intake: $operation" >&2
-              printf '%s\n' "$diagnostic_output" >&2
-              return "$status"
-            fi
 
-            echo "::error::GitHub API command failed during Project Intake: $operation" >&2
-            printf '%s\n' "$diagnostic_output" >&2
-            return "$status"
+              if project_intake_is_auth_failure "$diagnostic_output"; then
+                echo "::error::GitHub authentication failed during Project Intake: $operation" >&2
+                echo "::error::Check BASE_PROJECT_TOKEN and rerun workflow_dispatch for issue #${issue_number:-unknown}." >&2
+                printf '%s\n' "$diagnostic_output" >&2
+                return "$status"
+              fi
+
+              if ! project_intake_is_retryable_api_failure "$diagnostic_output"; then
+                echo "::error::GitHub API command failed during Project Intake: $operation" >&2
+                printf '%s\n' "$diagnostic_output" >&2
+                return "$status"
+              fi
+
+              if (( attempt == 3 )); then
+                echo "::error::GitHub API pressure persists after three attempts: $operation" >&2
+                printf '%s\n' "$diagnostic_output" >&2
+                project_intake_replay_hint
+                return "$status"
+              fi
+
+              retry_delay="$(project_intake_retry_delay_seconds "$diagnostic_output")"
+              if (( SECONDS + retry_delay > project_intake_retry_deadline )); then
+                echo "::error::GitHub rate reset exceeds the remaining 180s retry budget: $operation" >&2
+                printf '%s\n' "$diagnostic_output" >&2
+                project_intake_replay_hint
+                return "$status"
+              fi
+
+              echo "::warning::GitHub API pressure during Project Intake: $operation" >&2
+              echo "::warning::Waiting ${retry_delay}s before attempt $(( attempt + 1 )) of 3." >&2
+              sleep "$retry_delay"
+              attempt=$(( attempt + 1 ))
+            done
           }
 
           issue_json="$(project_intake_gh "view issue" gh issue view "$issue_number" --repo "$GITHUB_REPOSITORY" --json state,url)"
@@ -241,9 +252,11 @@ jobs:
             set_single_select "$field_name" "$option_name"
           }
 
-          status_value="$BASE_PROJECT_DEFAULT_OPEN_STATUS"
+          status_value="$(jq -r '.status // ""' <<<"$item_json")"
           if [[ "$issue_state" == "CLOSED" ]]; then
             status_value="$BASE_PROJECT_DEFAULT_CLOSED_STATUS"
+          elif [[ -z "$status_value" || "$status_value" == "$BASE_PROJECT_DEFAULT_CLOSED_STATUS" ]]; then
+            status_value="$BASE_PROJECT_DEFAULT_OPEN_STATUS"
           fi
 
           set_single_select Status "$status_value"
