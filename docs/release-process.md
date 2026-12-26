@@ -54,7 +54,12 @@ be prepared as drafts so validated assets are attached before publication.
    [immutable releases guidance](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 10. Confirm the README's version-pinned installation path in a clean
     environment, download the checksum/evidence files, and verify package
-    filenames and hashes against the published assets.
+    filenames and hashes against the published assets. New checksum files use
+    asset basenames so downloaded files verify together without recreating a
+    build directory. From the directory containing all four downloaded assets,
+    use `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt` on
+    macOS). Historical releases can retain their original path prefixes;
+    inspect those files and preserve their bytes rather than rewriting them.
 11. Complete every declared downstream handoff. For Homebrew, update the tap
    formula to the published archive and checksum, run the formula tests and
    audit, publish required bottles, and verify install and upgrade paths. If a

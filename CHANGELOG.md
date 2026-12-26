@@ -7,6 +7,11 @@ and versions are tracked in the repo-root `VERSION` file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Generate checksum entries with asset basenames so downloaded release assets
+  verify together without recreating the build directory.
+
 ## [0.2.0] - 2026-10-10
 
 ### Changed
