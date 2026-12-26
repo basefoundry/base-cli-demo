@@ -67,7 +67,8 @@ jobs:
           project_intake_retry_deadline=$(( SECONDS + 180 ))
 
           project_intake_retry_delay_seconds() {
-            local output="${1,,}"
+            local output
+            output="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
             local reset_epoch=''
             local now
             local delay
